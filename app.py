@@ -9,54 +9,58 @@ API_URL_BASE = "https://restcountries.com/v3.1"
 
 # --- 데이터 수집 및 처리 함수 ---
 
-@st.cache_data
+@st.cache_data(ttl=3600) # 데이터를 1시간 동안만 캐싱(저장)하여 오류 누적 방지
 def get_all_country_names():
-    """restcountries API에서 모든 국가 이름을 가져옵니다."""
+    """restcountries API에서 모든 국가 이름을 안전하게 가져옵니다."""
     url = f"{API_URL_BASE}/all"
     try:
         response = requests.get(url)
-        response.raise_for_status()  # 오류 발생 시 예외 발생
+        response.raise_for_status()
         data = response.json()
-        return sorted([country['name']['common'] for country in data])
-    except requests.exceptions.RequestException as e:
-        st.error(f"국가 목록을 가져오는 중 오류가 발생했습니다: {e}")
+        
+        # 데이터가 정상적인 리스트 형태인지 안전하게 확인
+        if isinstance(data, list):
+            names = []
+            for country in data:
+                # 딕셔너리 형태가 맞는지, 'name'과 'common' 키가 있는지 꼼꼼히 확인
+                if isinstance(country, dict) and 'name' in country and 'common' in country['name']:
+                    names.append(country['name']['common'])
+            return sorted(names)
+        else:
+            return []
+    except Exception as e:
+        st.error("현재 국가 API 서버와 통신이 원활하지 않습니다. 잠시 후 다시 시도해주세요.")
         return []
 
-@st.cache_data
+@st.cache_data(ttl=3600)
 def get_country_data(country_name):
-    """선택한 국가의 상세 정보를 restcountries API에서 가져옵니다."""
+    """선택한 국가의 상세 정보를 안전하게 가져옵니다."""
     url = f"{API_URL_BASE}/name/{country_name}?fullText=true"
     try:
         response = requests.get(url)
         response.raise_for_status()
-        data = response.json()[0]
-        # 국기, 수도, 인구 등 필요한 정보만 추출
-        return {
-            "name": data['name']['common'],
-            "flag_url": data['flags']['png'],
-            "capital": data.get('capital', ['N/A'])[0],
-            "population": data.get('population', 'N/A')
-        }
-    except requests.exceptions.RequestException as e:
-        st.error(f"국가 정보를 가져오는 중 오류가 발생했습니다: {e}")
+        data = response.json()
+        
+        if isinstance(data, list) and len(data) > 0:
+            country_info = data[0]
+            return {
+                "name": country_info.get('name', {}).get('common', 'N/A'),
+                "flag_url": country_info.get('flags', {}).get('png', 'https://via.placeholder.com/150x100?text=No+Flag'),
+                "capital": country_info.get('capital', ['N/A'])[0] if country_info.get('capital') else 'N/A',
+                "population": country_info.get('population', 'N/A')
+            }
+        return None
+    except Exception as e:
         return None
 
 # --- 가상의 노령 인구 데이터 및 유망 분야 데이터베이스 ---
 
-# (중요!) 실제 데이터가 아닌, 시각화를 위한 가상의 노령 인구 비율을 생성합니다.
-# restcountries API는 노령 인구 데이터를 직접 제공하지 않습니다.
 def generate_fake_senior_population_data(country_name):
-    """
-    (가상 데이터) 국가명에 따라 무작위로 65세 이상 인구 비율을 생성합니다.
-    실제 데이터가 아님을 명시합니다.
-    """
-    # 임의로 10% ~ 35% 사이의 비율을 생성합니다.
-    random.seed(country_name) # 같은 국가에 대해 같은 결과를 얻기 위해 시드 고정
+    """(가상 데이터) 국가명에 따라 무작위로 65세 이상 인구 비율을 생성합니다."""
+    random.seed(country_name) 
     senior_ratio = random.uniform(10, 35)
     return senior_ratio
 
-# 노령 인구 비율에 따른 유망 분야 추천 데이터베이스
-# (참고용이며, 실제 시장 조사를 기반으로 확장해야 합니다.)
 JOB_RECOMMENDATIONS = {
     "초고령 사회 (20% 이상)": {
         "직업": ["간병인", "시니어 건강 운동 지도사", "치매 예방 전문가", "실버 하우징 컨설턴트"],
@@ -88,10 +92,11 @@ def main():
     st.title("🌎 65세 이상 유망 직업 및 사업 시각화 웹앱")
     st.markdown("restcountries API를 활용하여 전 세계 국가별 (가상) 노령 인구 분포와 이에 따른 유망 분야를 확인해보세요.")
 
-    # 사이드바: 국가 선택
     all_country_names = get_all_country_names()
+    
     if not all_country_names:
-        return # 국가 목록을 가져오지 못하면 진행 불가
+        st.warning("국가 데이터를 불러오는 중입니다. 잠시 후 새로고침 해주세요.")
+        return 
 
     selected_country_name = st.sidebar.selectbox("국가를 선택하세요", all_country_names)
 
@@ -101,39 +106,32 @@ def main():
         country_data = get_country_data(selected_country_name)
         
         if country_data:
-            # 국기, 수도, 인구 표시
             col1, col2 = st.columns([1, 2])
             with col1:
                 st.image(country_data['flag_url'], caption=country_data['name'], width=150)
             with col2:
                 st.write(f"**수도:** {country_data['capital']}")
-                st.write(f"**인구:** {country_data['population']:,}명")
+                pop_display = f"{country_data['population']:,}명" if isinstance(country_data['population'], int) else "정보 없음"
+                st.write(f"**인구:** {pop_display}")
 
-            # 가상의 노령 인구 비율 생성
             senior_ratio = generate_fake_senior_population_data(selected_country_name)
-            
-            # --- 시각화 ---
             
             st.subheader(" 65세 이상 인구 비율 시각화 (가상 데이터)")
             st.markdown("*이 데이터는 restcountries API에서 제공되지 않으므로, 국가별로 임의로 생성한 가상 데이터입니다.*")
 
-            # 파이 차트 시각화
             labels = ['65세 이상', '65세 미만']
             sizes = [senior_ratio, 100 - senior_ratio]
             colors = JobRecommendationsColor(senior_ratio), '#e0e0e0'
-            explode = (0.1, 0)  # 첫 번째 조각 돌출
+            explode = (0.1, 0)  
 
             fig, ax = plt.subplots(figsize=(6, 4))
             ax.pie(sizes, explode=explode, labels=labels, colors=colors,
                     autopct='%1.1f%%', shadow=True, startangle=140)
-            ax.axis('equal')  # 파이 차트가 원형을 유지하도록 함
+            ax.axis('equal')  
             st.pyplot(fig)
-
-            # --- 유망 분야 추천 ---
             
             st.subheader(" 노령 인구 비율에 따른 유망 분야 추천")
             
-            # 현재 국가의 고령화 단계 및 추천 정보 가져오기
             recommendation_info = get_job_recommendation_info(senior_ratio)
             recommendation_level = recommendation_info[0]
             recommendations = recommendation_info[1]
@@ -150,13 +148,10 @@ def main():
                     st.write("** 추천 사업 (시장 기회):**")
                     for business in recommendations['사업']:
                         st.markdown(f"- {business}")
-            else:
-                st.warning("선택한 비율에 대한 유망 분야 정보를 찾을 수 없습니다.")
-
-# --- 유망 분야 추천 및 색상 반환 함수 ---
+        else:
+            st.error("해당 국가의 상세 정보를 가져올 수 없습니다.")
 
 def get_job_recommendation_info(senior_ratio):
-    """노령 인구 비율에 따른 고령화 단계 및 추천 정보를 반환합니다."""
     if senior_ratio >= 20:
         return "초고령 사회", JOB_RECOMMENDATIONS["초고령 사회 (20% 이상)"]
     elif senior_ratio >= 14:
@@ -167,13 +162,8 @@ def get_job_recommendation_info(senior_ratio):
         return "비고령 사회", JOB_RECOMMENDATIONS["비고령 사회 (7% 미만)"]
 
 def JobRecommendationsColor(senior_ratio):
-    """노령 인구 비율에 따른 차트 색상을 반환합니다."""
     info = get_job_recommendation_info(senior_ratio)
     return info[1]['색상']
 
 if __name__ == "__main__":
     main()
-    streamlit
-pandas
-requests
-matplotlib
